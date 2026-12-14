@@ -5,7 +5,9 @@
   <key>CFBundleIdentifier</key><string>io.github.ankerhubdisplay</string>
   <key>CFBundleName</key><string>AnkerHubDisplay</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Zeigt die Termine von heute auf dem Hub-Display.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>Zeigt fällige Erinnerungen auf dem Hub-Display und hakt sie auf Wunsch ab.</string>
 </dict></plist>

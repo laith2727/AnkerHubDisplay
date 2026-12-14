@@ -45,6 +45,10 @@ do {
     let portOverride = ProcessInfo.processInfo.environment["ANKER_PORT"] // tests only
     let command = args.first ?? ""
     switch command {
+    case "reset":
+        guard let path = portOverride ?? findPort() else { throw Failure("hub display not found (USB 291a:010c)") }
+        try removeOwnImage(portPath: path)
+        print("removed our image and state")
     case "self-test":
         selfTest()
     case "status", "render", "send":
@@ -73,7 +77,7 @@ do {
         print("""
         usage: anker-display send <title> <text> [--progress 0..1] [--color RRGGBB] [--seconds n]
                anker-display render <title> <text> -o preview.jpg
-               anker-display status | self-test
+               anker-display status | reset | self-test
         """)
     }
 } catch {

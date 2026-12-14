@@ -34,11 +34,24 @@ anker-display send "Export" "FFmpeg 40 %" --progress 0.4
 Quit AnkerDockManager first: only one program can use the port. The hub stores at
 most 8 images; keep one slot free. The sender only ever deletes its own image.
 
-## Menu bar app
+## The app
 
-Widgets: Claude Code status, clock, system (CPU, RAM, network), pomodoro, FPS, custom
-text or emoji. The FPS widget shows how often the main screen changes per second (not a
-game's internal frame rate) and needs the Screen Recording permission.
+A menu bar item plus a full window (**App öffnen**). The user interface is German.
+
+- **Widgets:** Claude Code status, to-dos, clock, system (CPU, RAM, network),
+  pomodoro, FPS, custom text or emoji. Each has its own color; background and text
+  color are adjustable, and widgets can rotate automatically.
+- **To-dos:** your own entries, today's calendar events and due reminders (Apple
+  Calendar and Reminders, including accounts synced into macOS). Ticking off a
+  reminder also completes it in Reminders. After the Mac wakes, the list is shown
+  for a few minutes.
+- **Keyboard shortcuts:** ⌃⌥⌘N next widget, ⌃⌥⌘T show to-dos, ⌃⌥⌘D tick off the
+  top to-do, ⌃⌥⌘P start or stop the pomodoro. The hub's own button is not visible
+  to the Mac (see [docs/PROTOCOL.md](docs/PROTOCOL.md)).
+- **Protecting the hub:** unchanged images are skipped, at least 5 s between
+  uploads, a daily upload limit, and growing pauses after errors.
+- The FPS widget shows how often the main screen changes per second (not a game's
+  internal frame rate) and needs the Screen Recording permission.
 
 While the app runs, `anker-display send` hands cards to it. You can also call the
 API directly (127.0.0.1 only):
@@ -46,10 +59,17 @@ API directly (127.0.0.1 only):
 ```bash
 curl -H 'Content-Type: application/json' http://127.0.0.1:47821/push \
   -d '{"title":"Export","text":"FFmpeg","progress":0.4,"seconds":30}'
+curl -H 'Content-Type: application/json' http://127.0.0.1:47821/todo -d '{"title":"Milch kaufen"}'
 ```
 
-`seconds` is how long a message stays before the selected widget returns (default 60).
-Every changed card is written to the hub's storage, so keep the refresh interval high.
+## Uninstall
+
+`./uninstall.sh`, or **Einstellungen → Alles zurücksetzen** in the app.
+
+## Tests
+
+`macOS-App/test.sh`, `core/.build/anker-display self-test`, `python3 core/fake-hub.test.py`
+(run `core/build.sh` first). None of them needs a hub.
 
 ## Safety rules
 

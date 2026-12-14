@@ -1,0 +1,437 @@
+// State and logic of the menu bar app. Plain ObservableObject on purpose: @State/@Observable
+// are macros that the Command Line Tools cannot expand, so this builds without Xcode.
+import AppKit
+import Combine
+import ServiceManagement
+
+struct Card: Equatable {
+    var title: String, text: String
+    var progress: Double?
+    var color = "D97757"
+    var size = 34.0
+    var rows: [String] = []
+    var background = "111111"
+    var textColor = "FFFFFF"
+
+    func jpeg() throws -> Data {
+        try render(title: title, text: text, progress: progress, accent: color, textSize: size,
+                   rows: rows, background: background, textColor: textColor)
+    }
+}
+
+enum Widget: String, CaseIterable, Identifiable, Codable {
+    case claude = "Claude Code", todos = "To-dos", clock = "Uhrzeit", system = "System",
+         pomodoro = "Pomodoro", fps = "FPS", custom = "Eigener Text"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .claude: return "sparkles"
+        case .todos: return "checklist"
+        case .clock: return "clock"
+        case .system: return "cpu"
+        case .pomodoro: return "timer"
+        case .fps: return "speedometer"
+        case .custom: return "textformat"
+        }
+    }
+    var defaultColor: String {
+        switch self {
+        case .claude: return "D97757"
+        case .todos: return "7FB069"
+        case .clock: return "E5C07B"
+        case .system: return "5DA9E9"
+        case .pomodoro: return "E06C75"
+        case .fps: return "C678DD"
+        case .custom: return "56B6C2"
+        }
+    }
+}
+
+struct Settings: Codable, Equatable {
+    var widget = Widget.claude
+    var sending = true
+    var interval = 60.0
+    var messageSeconds = 60.0
+    var rotate = false
+    var rotation: [Widget] = [.todos, .clock, .system]
+    var rotateSeconds = 120.0
+    var colors: [String: String] = [:]
+    var background = "111111"
+    var textColor = "FFFFFF"
+    var customTitle = "Hallo"
+    var customText = "Dein Text 🚀"
+    var calendarEvents = true
+    var reminders = true
+    var hiddenCalendars: [String] = []
+    var todosOnWake = true
+    var wakeMinutes = 5.0
+    var hotkeys = true
+    var focusMinutes = 25.0
+    var breakMinutes = 5.0
+    var dailyLimit = defaultDailyLimit
+
+    init() {}
+
+    // Missing keys keep their default, so settings survive app updates.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func get<T: Decodable>(_ key: CodingKeys, _ value: inout T) {
+            if let v = try? c.decode(T.self, forKey: key) { value = v }
+        }
+        get(.widget, &widget); get(.sending, &sending); get(.interval, &interval)
+        get(.messageSeconds, &messageSeconds); get(.rotate, &rotate); get(.rotation, &rotation)
+        get(.rotateSeconds, &rotateSeconds); get(.colors, &colors); get(.background, &background)
+        get(.textColor, &textColor); get(.customTitle, &customTitle); get(.customText, &customText)
+        get(.calendarEvents, &calendarEvents); get(.reminders, &reminders)
+        get(.hiddenCalendars, &hiddenCalendars); get(.todosOnWake, &todosOnWake)
+        get(.wakeMinutes, &wakeMinutes); get(.hotkeys, &hotkeys); get(.focusMinutes, &focusMinutes)
+        get(.breakMinutes, &breakMinutes); get(.dailyLimit, &dailyLimit)
+    }
+
+    static func load(_ defaults: UserDefaults) -> Settings {
+        if let data = defaults.data(forKey: "settings"), let s = try? JSONDecoder().decode(Settings.self, from: data) { return s }
+        // settings of version 0.1
+        var s = Settings()
+        if let w = Widget(rawValue: defaults.string(forKey: "widget") ?? "") { s.widget = w }
+        s.sending = defaults.object(forKey: "sending") as? Bool ?? true
+        s.interval = defaults.object(forKey: "interval") as? Double ?? 60
+        s.customTitle = defaults.string(forKey: "customTitle") ?? s.customTitle
+        s.customText = defaults.string(forKey: "customText") ?? s.customText
+        return s
+    }
+
+    /// The widget after `current` in the rotation.
+    func next(after current: Widget) -> Widget {
+        let list = rotation.isEmpty ? Widget.allCases : rotation
+        guard let i = list.firstIndex(of: current) else { return list[0] }
+        return list[(i + 1) % list.count]
+    }
+}
+
+enum Page: String, CaseIterable, Identifiable {
+    case overview = "Übersicht", todos = "To-dos", widgets = "Widgets", settings = "Einstellungen"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .overview: return "display"
+        case .todos: return "checklist"
+        case .widgets: return "square.grid.2x2"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+final class Model: ObservableObject {
+    private let defaults = UserDefaults.standard
+    @Published var settings: Settings { didSet { settingsChanged(oldValue) } }
+    @Published var page: Page? = .overview
+    @Published var preview: NSImage?
+    @Published var status = "Bereit"
+    @Published var newTodo = ""
+    @Published var pomodoroEnd: Date?
+    let todos = TodoStore()
+    private var pomodoroLength = 25.0
+
+    private var claude = Card(title: "Claude Code", text: "Noch keine Meldung")
+    private var push: (card: Card, until: Date)?
+    private var todosUntil = Date.distantPast // the to-do list stays live while it is shown
+    private var stats = SystemStats()
+    private var system: Card?
+    private var lastSample = Date.distantPast
+    private let fps = FPSCounter()
+    private var fpsValue: String?
+    private var lastFPS = Date.distantPast
+    private var shown: Card?
+    private var sent: Card?
+    private var lastAttempt = Date.distantPast
+    private var urgent = true
+    private var force = false
+    private var busy = false
+    private var failures = 0
+    private var rotatedAt = Date()
+    private var hubPresent = true
+    private var ticks = 0
+    private var server: AnyObject?
+    private var timer: Timer?
+    private let queue = DispatchQueue(label: "upload")
+    private var activity: NSObjectProtocol?
+    private var subscriptions: Set<AnyCancellable> = []
+    private var hotkeys: Hotkeys?
+
+    /// `live: false` (tests, previews) starts no server, timer or permission dialogs and never sends.
+    init(live: Bool = true) {
+        var loaded = Settings.load(defaults)
+        if !live { loaded.sending = false }
+        settings = loaded
+        todos.objectWillChange.receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.objectWillChange.send(); DispatchQueue.main.async { self?.refresh() } }
+            .store(in: &subscriptions)
+        guard live else { refresh(); return }
+        // keep the timer exact while the app is in the background
+        activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "display updates")
+        do {
+            server = try startServer(onFailure: { [weak self] in self?.status = "Server-Fehler: \($0)" },
+                                     handle: { [weak self] in self?.handle($0) ?? (503, [:]) })
+        } catch {
+            status = "Server-Fehler: \(error)"
+        }
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.woke() }
+        }
+        hotkeys = Hotkeys { [weak self] in self?.hotkey($0) }
+        hotkeys?.enabled = settings.hotkeys
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        todos.start(settings)
+        if CommandLine.arguments.contains("--login") { startsAtLogin = true }
+        refresh(now: true)
+    }
+
+    var startsAtLogin: Bool {
+        get { SMAppService.mainApp.status == .enabled }
+        set {
+            objectWillChange.send()
+            do {
+                if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } catch {
+                status = "Autostart: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func settingsChanged(_ old: Settings) {
+        guard settings != old else { return }
+        defaults.set(try? JSONEncoder().encode(settings), forKey: "settings")
+        if settings.widget != old.widget { push = nil; todosUntil = .distantPast; rotatedAt = Date() }
+        if settings.hotkeys != old.hotkeys { hotkeys?.enabled = settings.hotkeys }
+        if settings.calendarEvents != old.calendarEvents || settings.reminders != old.reminders
+            || settings.hiddenCalendars != old.hiddenCalendars { todos.start(settings) }
+        // typing and dragging a color must not upload every step, so only these go out at once
+        refresh(now: settings.widget != old.widget || settings.sending != old.sending)
+    }
+
+    private func woke() {
+        todos.reload()
+        // USB devices need a moment after wake
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self else { return }
+            if self.settings.todosOnWake { self.showTodos(minutes: self.settings.wakeMinutes) }
+            self.resend()
+        }
+    }
+
+    /// Upload again even if the card did not change (after wake or reconnect).
+    private func resend() {
+        sent = nil
+        force = true
+        failures = 0
+        refresh(now: true)
+    }
+
+    private func tick() {
+        ticks += 1
+        if ticks % 5 == 0 {
+            let present = findPort() != nil
+            if present && !hubPresent { resend() }
+            if !present { status = "Hub nicht verbunden" }
+            hubPresent = present
+        }
+        if ticks % 300 == 0 { todos.reload() }
+        if settings.rotate && Date().timeIntervalSince(rotatedAt) >= max(settings.rotateSeconds, 15)
+            && !showingMessage {
+            rotatedAt = Date()
+            settings.widget = settings.next(after: settings.widget)
+        }
+        refresh()
+    }
+
+    func showTodos(minutes: Double) {
+        push = nil
+        todosUntil = Date() + minutes * 60
+        refresh(now: true)
+    }
+
+    func startPomodoro(_ minutes: Double) {
+        pomodoroLength = minutes
+        pomodoroEnd = Date() + minutes * 60
+        settings.widget = .pomodoro
+        refresh(now: true)
+    }
+
+    func stopPomodoro() {
+        pomodoroEnd = nil
+        refresh(now: true)
+    }
+
+    func addTodo() {
+        todos.add(newTodo)
+        newTodo = ""
+    }
+
+    func hotkey(_ key: Hotkey) {
+        switch key {
+        case .next: settings.widget = settings.next(after: settings.widget)
+        case .todos: showTodos(minutes: settings.wakeMinutes)
+        case .done:
+            todos.completeFirst()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showTodos(minutes: 1) }
+        case .pomodoro:
+            if pomodoroEnd == nil { startPomodoro(settings.focusMinutes) } else { stopPomodoro() }
+        }
+    }
+
+    private func handle(_ request: Request) -> (Int, [String: Any]) {
+        guard request.isLocalHost else { return (403, ["error": "local requests only"]) }
+        if request.method == "GET" && request.path == "/status" {
+            return (200, ["widget": settings.widget.rawValue, "status": status, "sending": settings.sending,
+                          "startsAtLogin": startsAtLogin, "title": shown?.title ?? "", "text": shown?.text ?? "",
+                          "rows": shown?.rows ?? [], "writesToday": writesToday()])
+        }
+        guard request.method == "POST" && ["/push", "/todo"].contains(request.path) else { return (404, ["error": "not found"]) }
+        guard request.isJSON else { return (415, ["error": "Content-Type must be application/json"]) }
+        let json = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any]
+        if request.path == "/todo" {
+            guard let title = json?["title"] as? String, !title.isEmpty else { return (400, ["error": "need title"]) }
+            todos.add(String(title.prefix(200)))
+            return (200, ["ok": true])
+        }
+        guard let json, let title = json["title"] as? String, let text = json["text"] as? String else {
+            return (400, ["error": "need title and text"])
+        }
+        let card = Card(title: String(title.prefix(40)), text: String(text.prefix(200)),
+                        progress: json["progress"] as? Double, color: json["color"] as? String ?? "D97757",
+                        background: settings.background, textColor: settings.textColor)
+        if card.title == "Claude Code" { claude = card }
+        let seconds = min(max(json["seconds"] as? Double ?? settings.messageSeconds, 5), 86_400)
+        push = (card, Date() + seconds)
+        todosUntil = .distantPast
+        failures = 0
+        refresh(now: true)
+        return (200, ["ok": true])
+    }
+
+    func color(of widget: Widget) -> String { settings.colors[widget.rawValue] ?? widget.defaultColor }
+
+    private func styled(_ widget: Widget, _ title: String, _ text: String, progress: Double? = nil,
+                        size: Double = 34, rows: [String] = []) -> Card {
+        Card(title: title, text: text, progress: progress, color: color(of: widget), size: size, rows: rows,
+             background: settings.background, textColor: settings.textColor)
+    }
+
+    private var showingMessage: Bool { todosUntil > Date() || push.map { $0.until > Date() } == true }
+
+    private func current() -> Card {
+        if settings.widget != .fps { fps.stop() }
+        if let push, push.until > Date() { return push.card }
+        if todosUntil > Date() { return card(for: .todos) }
+        return card(for: settings.widget)
+    }
+
+    func card(for widget: Widget) -> Card {
+        switch widget {
+        case .claude:
+            var card = claude
+            card.background = settings.background
+            card.textColor = settings.textColor
+            return card
+        case .todos:
+            let list = todos.list
+            let open = list.filter { !$0.done }.count
+            return styled(.todos, open == 0 ? "To-dos" : "To-dos · \(open) offen",
+                          list.isEmpty ? "Alles erledigt 🎉" : "", rows: todoRows(list))
+        case .clock:
+            let now = Date()
+            return styled(.clock, now.formatted(.dateTime.weekday(.wide).day().month(.wide)),
+                          now.formatted(date: .omitted, time: .shortened), size: 96)
+        case .system:
+            // sampled once per interval, so the values are averages and the card changes rarely
+            if Date().timeIntervalSince(lastSample) >= (system == nil ? 2 : settings.interval) {
+                let s = stats.sample()
+                if lastSample != .distantPast {
+                    let rate = { (b: Double) in b >= 1e6 ? String(format: "%.1f MB/s", b / 1e6) : String(format: "%.0f KB/s", b / 1e3) }
+                    system = styled(.system, "System", String(format: "CPU %.0f %%\nRAM %.0f %%\n↓ %@  ↑ %@", s.cpu * 100, s.ram * 100, rate(s.rx), rate(s.tx)),
+                                    progress: s.cpu, size: 30)
+                }
+                lastSample = Date()
+            }
+            return system ?? styled(.system, "System", "Messe …")
+        case .pomodoro:
+            guard let pomodoroEnd else { return styled(.pomodoro, "Pomodoro", "Nicht gestartet") }
+            let left = pomodoroEnd.timeIntervalSinceNow
+            if left <= 0 { return styled(.pomodoro, "Pomodoro", "Fertig! ☕️", progress: 1) }
+            return styled(.pomodoro, "Pomodoro", "noch \(Int((left / 60).rounded(.up))) min",
+                          progress: 1 - (left / 60).rounded(.up) / pomodoroLength, size: 56)
+        case .fps:
+            guard fps.allowed else {
+                fps.start() // asks once
+                return styled(.fps, "Bildrate", "Bildschirmaufnahme in den Systemeinstellungen erlauben")
+            }
+            fps.start()
+            // first value after 5 s, then one average per interval
+            if Date().timeIntervalSince(lastFPS) >= (fpsValue == nil ? 5 : settings.interval) {
+                let value = fps.average()
+                if lastFPS != .distantPast { fpsValue = String(format: "%.0f FPS", value) }
+                lastFPS = Date()
+            }
+            return fpsValue.map { styled(.fps, "Bildrate (Mittel)", $0, size: 72) } ?? styled(.fps, "Bildrate", "Messe …")
+        case .custom:
+            return styled(.custom, settings.customTitle, settings.customText)
+        }
+    }
+
+    /// Updates the preview and uploads when due. `now` skips the widget interval;
+    /// the 5 second minimum and the unchanged-image check live in send().
+    func refresh(now: Bool = false) {
+        if now { urgent = true }
+        let card = current()
+        if card != shown, let jpeg = try? card.jpeg() {
+            shown = card
+            preview = NSImage(data: jpeg)
+        }
+        if card == sent { urgent = false }
+        guard settings.sending, !busy, card != sent, card.text != "Messe …" else { return } // placeholders are not worth a write
+        let since = Date().timeIntervalSince(lastAttempt)
+        // errors back off from 5 s up to 5 min
+        if failures > 0 && since < min(5 * pow(2, Double(min(failures, 6))), 300) { return }
+        // Pushed messages go out at once, widgets wait for their interval.
+        guard urgent || (since >= 5 && (showingMessage || since >= settings.interval)) else { return }
+        busy = true
+        urgent = false
+        lastAttempt = Date()
+        status = "Sende …"
+        let forced = force, limit = settings.dailyLimit
+        force = false
+        queue.async {
+            var failure: String?
+            do {
+                guard let path = findPort() else { throw Failure("Hub nicht verbunden") }
+                try send(try card.jpeg(), portPath: path, force: forced, dailyLimit: limit)
+            } catch {
+                failure = "\(error)"
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                if let failure {
+                    self.failures += 1
+                    self.status = failure
+                } else {
+                    self.failures = 0
+                    self.sent = card
+                    self.status = "Gesendet \(Date().formatted(date: .omitted, time: .standard))"
+                }
+            }
+        }
+    }
+
+    /// Undoes everything the app changed, then quits.
+    func resetEverything() {
+        settings.sending = false
+        startsAtLogin = false
+        queue.sync {
+            if let path = findPort() { try? removeOwnImage(portPath: path) }
+        }
+        todos.deleteAll()
+        if let id = Bundle.main.bundleIdentifier { defaults.removePersistentDomain(forName: id) }
+        NSApp.terminate(nil)
+    }
+}

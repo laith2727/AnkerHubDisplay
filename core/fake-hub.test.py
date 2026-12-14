@@ -26,7 +26,7 @@ def run(images):
                 frame, buf = buf[:n], buf[n:]
                 seen.append(op)
                 if op == 0x1C:
-                    os.write(master, bytes([10, 0x1C, 1, images, 0, 0, 0, 60]))
+                    os.write(master, bytes([10, 0x1C, 1, images + (0x21 in seen), 0, 0, 0, 60]))
                 elif op == 0x20:
                     size, got = int.from_bytes(frame[8:12], "big"), b""
                     os.write(master, bytes([10, 0x20, 0]))
@@ -48,7 +48,8 @@ def run(images):
 first, second, seen = run(images=0)
 assert first.returncode == 0 and "sent" in first.stdout, first
 assert "unchanged" in second.stdout, second
-assert seen[0] == 0x1C and seen[1] == 0x20 and seen[-2:] == [0x19, 0x1F] and set(seen[2:-2]) == {0x21}, seen[:5]
+# the unchanged second send only asks for the image count
+assert seen[0] == 0x1C and seen[1] == 0x20 and seen[-3:] == [0x19, 0x1F, 0x1C] and set(seen[2:-3]) == {0x21}, seen[:5]
 
 first, _, seen = run(images=8)
 assert first.returncode == 1 and "slots are used" in first.stderr and set(seen) == {0x1C}, (first, seen)

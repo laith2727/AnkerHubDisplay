@@ -149,7 +149,9 @@ func upload(_ jpeg: Data, _ port: Port) throws {
 
 // MARK: - Rendering
 
-func render(title: String, text: String, progress: Double?, accent: String, textSize: Double = 34) throws -> Data {
+/// `rows` (a list) replaces `text`; each row is one line, cut off with an ellipsis.
+func render(title: String, text: String, progress: Double?, accent: String, textSize: Double = 34,
+            rows: [String] = [], background: String = "111111", textColor: String = "FFFFFF") throws -> Data {
     let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                         space: CGColorSpace(name: CGColorSpace.sRGB)!,
                         bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -175,10 +177,24 @@ func render(title: String, text: String, progress: Double?, accent: String, text
             return
         }
     }
-    fill(CGRect(x: 0, y: 0, width: width, height: height), color("111111"))
+    fill(CGRect(x: 0, y: 0, width: width, height: height), color(background))
     fill(CGRect(x: 0, y: height - 8, width: width, height: 8), color(accent))
     draw(title, size: 22, color: color(accent), rect: CGRect(x: 18, y: 180, width: 284, height: 34))
-    draw(text, size: textSize, color: color("FFFFFF"), rect: CGRect(x: 18, y: 52, width: 284, height: 118))
+    if rows.isEmpty {
+        draw(text, size: textSize, color: color(textColor), rect: CGRect(x: 18, y: 52, width: 284, height: 118))
+    } else {
+        let font = CTFontCreateUIFontForLanguage(.system, 22, nil)!
+        let attributes: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color(textColor),
+        ]
+        let ellipsis = CTLineCreateWithAttributedString(NSAttributedString(string: "…", attributes: attributes))
+        for (i, row) in rows.prefix(5).enumerated() {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: row, attributes: attributes))
+            ctx.textPosition = CGPoint(x: 18, y: 150 - Double(i) * 29)
+            CTLineDraw(CTLineCreateTruncatedLine(line, 284, .end, ellipsis) ?? line, ctx)
+        }
+    }
     if let progress {
         fill(CGRect(x: 18, y: 22, width: 284, height: 14), color("333333"))
         fill(CGRect(x: 18, y: 22, width: 284 * min(max(progress, 0), 1), height: 14), color(accent))
@@ -200,13 +216,32 @@ struct State: Codable {
     var sha = ""
     var crc: UInt16?
     var sentAt = Date.distantPast
+    var day: String?
+    var writes: Int?
+}
+
+let defaultDailyLimit = 1000
+func today() -> String { String(ISO8601DateFormatter.string(from: Date(), timeZone: .current, formatOptions: [.withFullDate])) }
+func writesToday() -> Int {
+    let state = (try? JSONDecoder().decode(State.self, from: Data(contentsOf: stateFile)))
+    return state?.day == today() ? state?.writes ?? 0 : 0
+}
+
+/// Deletes the image this tool uploaded (never any other) and forgets the state.
+func removeOwnImage(portPath: String) throws {
+    if let state = try? JSONDecoder().decode(State.self, from: Data(contentsOf: stateFile)), let crc = state.crc {
+        let port = try Port(portPath)
+        try port.send([0x02, 0x1A] + be16(crc))
+        _ = port.reply(0x1A, length: 3, timeout: 3)
+    }
+    try? FileManager.default.removeItem(at: stateDir)
 }
 
 let stateDir = FileManager.default.homeDirectoryForCurrentUser
     .appending(path: ProcessInfo.processInfo.environment["ANKER_STATE_DIR"] ?? "Library/Application Support/AnkerHubDisplay")
 let stateFile = stateDir.appending(path: "state.json")
 
-func send(_ jpeg: Data, portPath: String) throws {
+func send(_ jpeg: Data, portPath: String, force: Bool = false, dailyLimit: Int = defaultDailyLimit) throws {
     try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
     // One sender at a time (hooks fire in parallel); of the waiting ones only the newest sends.
     let latest = stateDir.appending(path: "latest"), ticket = UUID().uuidString
@@ -218,12 +253,15 @@ func send(_ jpeg: Data, portPath: String) throws {
 
     var state = (try? JSONDecoder().decode(State.self, from: Data(contentsOf: stateFile))) ?? State()
     let sha = SHA256.hash(data: jpeg).map { String(format: "%02x", $0) }.joined()
-    if sha == state.sha { return print("skipped: image unchanged") }
+    if state.day != today() { state.day = today(); state.writes = 0 }
     let wait = minInterval - Date().timeIntervalSince(state.sentAt)
     if wait > 0 { Thread.sleep(forTimeInterval: wait) }
 
     let port = try Port(portPath)
     var slots = try slotCount(port).count
+    // Skip only while the hub still has images: they may have been deleted in the official app.
+    if sha == state.sha && slots > 0 && !force { return print("skipped: image unchanged") }
+    guard (state.writes ?? 0) < dailyLimit else { throw Failure("daily limit of \(dailyLimit) uploads reached (protects the hub's storage)") }
     state.sentAt = Date()
     try JSONEncoder().encode(state).write(to: stateFile) // failed attempts count against the rate limit too
     // Only ever delete the image we uploaded ourselves, never the user's.
@@ -246,6 +284,7 @@ func send(_ jpeg: Data, portPath: String) throws {
     state.sha = sha
     state.crc = crc16(jpeg)
     state.sentAt = Date()
+    state.writes = (state.writes ?? 0) + 1
     try JSONEncoder().encode(state).write(to: stateFile)
     print("sent \(jpeg.count) bytes")
 }
