@@ -19,7 +19,8 @@
             "command": "\"$HOME/.local/bin/anker-display\" send \"Claude Code\" \"Wartet auf dich: $(basename \"$CLAUDE_PROJECT_DIR\" | cut -c1-24)\" --color E5C07B >/dev/null 2>&1 || true",
             "async": true
           }
-        ]
+        ],
+        "matcher": "idle_prompt"
       }
     ],
     "Stop": [
@@ -28,6 +29,17 @@
           {
             "type": "command",
             "command": "\"$HOME/.local/bin/anker-display\" send \"Claude Code\" \"Fertig: $(basename \"$CLAUDE_PROJECT_DIR\" | cut -c1-24)\" --color 7FB069 >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "t=$(/usr/bin/jq -r '.tool_name // \"?\"' 2>/dev/null | cut -c1-30); \"$HOME/.local/bin/anker-display\" send \"Claude Code\" \"Braucht Genehmigung: $t\" --color E06C75 >/dev/null 2>&1 || true",
             "async": true
           }
         ]

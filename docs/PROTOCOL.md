@@ -48,6 +48,13 @@ Final reply after the last chunk: `0a 21 <status> …`: `10` stored, `11` failed
 
 The official app switches it off when the last image is deleted.
 
+## Hardware button
+
+Pressing the button switches from the custom screensaver back to the normal view.
+On a real A210C no unsolicited bytes arrived and the replies to `02 16`, `02 17`, `02 18`,
+`02 1c`, `02 27`, `02 2b` and `02 38 02` did not change (2026-12-14), so no way to detect
+a press from the Mac is known.
+
 ## Slots
 
 The hub keeps up to 8 images and can rotate through them.
