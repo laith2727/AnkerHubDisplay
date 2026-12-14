@@ -20,13 +20,14 @@ struct Card: Equatable {
 }
 
 enum Widget: String, CaseIterable, Identifiable, Codable {
-    case claude = "Claude Code", todos = "To-dos", clock = "Uhrzeit", system = "System",
+    case claude = "Claude Code", todos = "To-dos", upcoming = "Anstehend", clock = "Uhrzeit", system = "System",
          pomodoro = "Pomodoro", fps = "FPS", custom = "Eigener Text"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .claude: return "sparkles"
         case .todos: return "checklist"
+        case .upcoming: return "calendar.badge.clock"
         case .clock: return "clock"
         case .system: return "cpu"
         case .pomodoro: return "timer"
@@ -38,6 +39,7 @@ enum Widget: String, CaseIterable, Identifiable, Codable {
         switch self {
         case .claude: return "D97757"
         case .todos: return "7FB069"
+        case .upcoming: return "82AAFF"
         case .clock: return "E5C07B"
         case .system: return "5DA9E9"
         case .pomodoro: return "E06C75"
@@ -69,6 +71,9 @@ struct Settings: Codable, Equatable {
     var focusMinutes = 25.0
     var breakMinutes = 5.0
     var dailyLimit = defaultDailyLimit
+    var dashboard = true
+    var dashboardFile = "" // empty: find the Personal Dashboard app's data
+    var dashboardDays = 14
 
     init() {}
 
@@ -86,6 +91,7 @@ struct Settings: Codable, Equatable {
         get(.hiddenCalendars, &hiddenCalendars); get(.todosOnWake, &todosOnWake)
         get(.wakeMinutes, &wakeMinutes); get(.hotkeys, &hotkeys); get(.focusMinutes, &focusMinutes)
         get(.breakMinutes, &breakMinutes); get(.dailyLimit, &dailyLimit)
+        get(.dashboard, &dashboard); get(.dashboardFile, &dashboardFile); get(.dashboardDays, &dashboardDays)
     }
 
     static func load(_ defaults: UserDefaults) -> Settings {
@@ -109,11 +115,12 @@ struct Settings: Codable, Equatable {
 }
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview = "Übersicht", todos = "To-dos", widgets = "Widgets", settings = "Einstellungen"
+    case overview = "Übersicht", upcoming = "Anstehend", todos = "To-dos", widgets = "Widgets", settings = "Einstellungen"
     var id: String { rawValue }
     var symbol: String {
         switch self {
         case .overview: return "display"
+        case .upcoming: return "calendar.badge.clock"
         case .todos: return "checklist"
         case .widgets: return "square.grid.2x2"
         case .settings: return "gearshape"
@@ -130,6 +137,8 @@ final class Model: ObservableObject {
     @Published var newTodo = ""
     @Published var pomodoroEnd: Date?
     let todos = TodoStore()
+    let dashboard = Dashboard()
+    private var upcomingUntil = Date.distantPast
     private var pomodoroLength = 25.0
 
     private var claude = Card(title: "Claude Code", text: "Noch keine Meldung")
@@ -166,6 +175,7 @@ final class Model: ObservableObject {
         todos.objectWillChange.receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.objectWillChange.send(); DispatchQueue.main.async { self?.refresh() } }
             .store(in: &subscriptions)
+        reloadDashboard()
         guard live else { refresh(); return }
         // keep the timer exact while the app is in the background
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "display updates")
@@ -202,16 +212,19 @@ final class Model: ObservableObject {
     private func settingsChanged(_ old: Settings) {
         guard settings != old else { return }
         defaults.set(try? JSONEncoder().encode(settings), forKey: "settings")
-        if settings.widget != old.widget { push = nil; todosUntil = .distantPast; rotatedAt = Date() }
+        if settings.widget != old.widget { push = nil; todosUntil = .distantPast; upcomingUntil = .distantPast; rotatedAt = Date() }
         if settings.hotkeys != old.hotkeys { hotkeys?.enabled = settings.hotkeys }
         if settings.calendarEvents != old.calendarEvents || settings.reminders != old.reminders
-            || settings.hiddenCalendars != old.hiddenCalendars { todos.start(settings) }
+            || settings.hiddenCalendars != old.hiddenCalendars || settings.dashboardDays != old.dashboardDays { todos.start(settings) }
+        if (settings.dashboard, settings.dashboardFile, settings.dashboardDays)
+            != (old.dashboard, old.dashboardFile, old.dashboardDays) { reloadDashboard() }
         // typing and dragging a color must not upload every step, so only these go out at once
         refresh(now: settings.widget != old.widget || settings.sending != old.sending)
     }
 
     private func woke() {
         todos.reload()
+        reloadDashboard()
         // USB devices need a moment after wake
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self else { return }
@@ -237,6 +250,7 @@ final class Model: ObservableObject {
             hubPresent = present
         }
         if ticks % 300 == 0 { todos.reload() }
+        if ticks % 10 == 0 { reloadDashboard() }
         if settings.rotate && Date().timeIntervalSince(rotatedAt) >= max(settings.rotateSeconds, 15)
             && !showingMessage {
             rotatedAt = Date()
@@ -245,8 +259,29 @@ final class Model: ObservableObject {
         refresh()
     }
 
+    var upcoming: [DashboardItem] { mergeUpcoming(todos.ahead, dashboard.items) }
+
+    func reloadDashboard() {
+        guard dashboard.reload(path: settings.dashboardFile, days: settings.dashboardDays, enabled: settings.dashboard) else { return }
+        // what is due today also belongs on the to-do list
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date()))!
+        todos.setDashboard(dashboard.items.filter { $0.date < tomorrow }.map {
+            Todo(id: $0.id, title: $0.title, done: false, time: $0.allDay ? nil : $0.date, source: .event)
+        })
+        objectWillChange.send()
+    }
+
+    func showUpcoming(minutes: Double) {
+        push = nil
+        todosUntil = .distantPast
+        upcomingUntil = Date() + minutes * 60
+        reloadDashboard()
+        refresh(now: true)
+    }
+
     func showTodos(minutes: Double) {
         push = nil
+        upcomingUntil = .distantPast
         todosUntil = Date() + minutes * 60
         refresh(now: true)
     }
@@ -272,6 +307,7 @@ final class Model: ObservableObject {
         switch key {
         case .next: settings.widget = settings.next(after: settings.widget)
         case .todos: showTodos(minutes: settings.wakeMinutes)
+        case .upcoming: showUpcoming(minutes: settings.wakeMinutes)
         case .done:
             todos.completeFirst()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.showTodos(minutes: 1) }
@@ -305,6 +341,7 @@ final class Model: ObservableObject {
         let seconds = min(max(json["seconds"] as? Double ?? settings.messageSeconds, 5), 86_400)
         push = (card, Date() + seconds)
         todosUntil = .distantPast
+        upcomingUntil = .distantPast
         failures = 0
         refresh(now: true)
         return (200, ["ok": true])
@@ -318,12 +355,13 @@ final class Model: ObservableObject {
              background: settings.background, textColor: settings.textColor)
     }
 
-    private var showingMessage: Bool { todosUntil > Date() || push.map { $0.until > Date() } == true }
+    private var showingMessage: Bool { todosUntil > Date() || upcomingUntil > Date() || push.map { $0.until > Date() } == true }
 
     private func current() -> Card {
         if settings.widget != .fps { fps.stop() }
         if let push, push.until > Date() { return push.card }
         if todosUntil > Date() { return card(for: .todos) }
+        if upcomingUntil > Date() { return card(for: .upcoming) }
         return card(for: settings.widget)
     }
 
@@ -339,6 +377,11 @@ final class Model: ObservableObject {
             let open = list.filter { !$0.done }.count
             return styled(.todos, open == 0 ? "To-dos" : "To-dos · \(open) offen",
                           list.isEmpty ? "Alles erledigt 🎉" : "", rows: todoRows(list))
+        case .upcoming:
+            let items = upcoming
+            var rows = items.prefix(items.count > 5 ? 4 : 5).map { "\($0.when())  \($0.title)" }
+            if items.count > 5 { rows.append("+ \(items.count - 4) weitere") }
+            return styled(.upcoming, "Anstehend", items.isEmpty ? "Nichts geplant" : "", rows: rows)
         case .clock:
             let now = Date()
             return styled(.clock, now.formatted(.dateTime.weekday(.wide).day().month(.wide)),

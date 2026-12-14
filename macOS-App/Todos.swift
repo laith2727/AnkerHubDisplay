@@ -33,11 +33,13 @@ final class TodoStore: ObservableObject {
     @Published private(set) var list: [Todo] = []
     @Published private(set) var calendars: [(id: String, name: String)] = []
     @Published private(set) var access = ""
+    @Published private(set) var ahead: [DashboardItem] = [] // calendar events of the coming days
     private let events = EKEventStore()
     private var settings = Settings()
     private var observer: NSObjectProtocol?
     private var own: [OwnTodo] = []
     private var external: [Todo] = []
+    private var fromDashboard: [Todo] = []
     private var live = false
 
     private let file: URL = {
@@ -82,6 +84,18 @@ final class TodoStore: ObservableObject {
         calendars = ((granted(.event) ? events.calendars(for: .event) : []) + (granted(.reminder) ? events.calendars(for: .reminder) : []))
             .map { ($0.calendarIdentifier, $0.title) }
         let now = Date(), end = Calendar.current.date(byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: now))!
+        var coming: [DashboardItem] = []
+        if settings.calendarEvents && granted(.event) {
+            let last = Calendar.current.date(byAdding: .day, value: settings.dashboardDays, to: end)!
+            let chosen = events.calendars(for: .event).filter(shown)
+            if !chosen.isEmpty {
+                coming = events.events(matching: events.predicateForEvents(withStart: now, end: last, calendars: chosen)).map {
+                    DashboardItem(id: "cal-\($0.calendarItemIdentifier)-\($0.startDate.timeIntervalSince1970)", title: $0.title ?? "Termin",
+                                  date: $0.startDate, allDay: $0.isAllDay, kind: .appointment)
+                }
+            }
+        }
+        ahead = coming
         if settings.calendarEvents && granted(.event) {
             let selected = events.calendars(for: .event).filter(shown)
             if !selected.isEmpty {
@@ -104,11 +118,16 @@ final class TodoStore: ObservableObject {
     }
 
     private func publish() {
-        list = external + own.map { Todo(id: $0.id, title: $0.title, done: $0.done, time: nil, source: .own) }
+        list = external + fromDashboard + own.map { Todo(id: $0.id, title: $0.title, done: $0.done, time: nil, source: .own) }
     }
 
     private func save() {
         try? JSONEncoder().encode(own).write(to: file, options: .atomic)
+        publish()
+    }
+
+    func setDashboard(_ todos: [Todo]) {
+        fromDashboard = todos
         publish()
     }
 

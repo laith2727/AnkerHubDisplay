@@ -2,7 +2,7 @@
 import Carbon.HIToolbox
 
 enum Hotkey: UInt32, CaseIterable {
-    case next = 1, todos, done, pomodoro
+    case next = 1, todos, done, pomodoro, upcoming
 
     var keyCode: Int {
         switch self {
@@ -10,6 +10,7 @@ enum Hotkey: UInt32, CaseIterable {
         case .todos: return kVK_ANSI_T
         case .done: return kVK_ANSI_D
         case .pomodoro: return kVK_ANSI_P
+        case .upcoming: return kVK_ANSI_K
         }
     }
     var label: String {
@@ -18,6 +19,7 @@ enum Hotkey: UInt32, CaseIterable {
         case .todos: return "⌃⌥⌘T  To-dos anzeigen"
         case .done: return "⌃⌥⌘D  Oberstes To-do abhaken"
         case .pomodoro: return "⌃⌥⌘P  Pomodoro starten oder stoppen"
+        case .upcoming: return "⌃⌥⌘K  Anstehendes anzeigen"
         }
     }
 }

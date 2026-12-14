@@ -45,7 +45,13 @@ A menu bar item plus a full window (**App öffnen**). The user interface is Germ
   Calendar and Reminders, including accounts synced into macOS). Ticking off a
   reminder also completes it in Reminders. After the Mac wakes, the list is shown
   for a few minutes.
-- **Keyboard shortcuts:** ⌃⌥⌘N next widget, ⌃⌥⌘T show to-dos, ⌃⌥⌘D tick off the
+- **[Personal Dashboard](https://github.com/laith2727/personal-dashboard):** if its
+  Mac app is installed, upcoming appointments, tasks, project deadlines, planned content
+  and open invoices appear in the menu bar, the window and on the hub, with no setup.
+  Appointments also come from the macOS calendar, which covers Google Calendar once the
+  Google account is added under System Settings → Internet Accounts.
+  Otherwise choose an unencrypted data file or backup. Read only.
+- **Keyboard shortcuts:** ⌃⌥⌘K show what is coming up, ⌃⌥⌘N next widget, ⌃⌥⌘T show to-dos, ⌃⌥⌘D tick off the
   top to-do, ⌃⌥⌘P start or stop the pomodoro. The hub's own button is not visible
   to the Mac (see [docs/PROTOCOL.md](docs/PROTOCOL.md)).
 - **Protecting the hub:** unchanged images are skipped, at least 5 s between

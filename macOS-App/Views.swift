@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 private extension Color {
     init(hex: String) {
@@ -78,6 +79,63 @@ struct TodoList: View {
     }
 }
 
+struct UpcomingList: View {
+    @ObservedObject var model: Model
+    var limit = 100
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(model.upcoming.prefix(limit)) { item in
+                HStack(spacing: 8) {
+                    Image(systemName: item.kind.rawValue).frame(width: 18).foregroundStyle(.secondary)
+                    Text(item.when()).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                    Text(item.title).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+            }
+            if model.upcoming.isEmpty { Text("Nichts geplant").foregroundStyle(.secondary) }
+            if !model.dashboard.message.isEmpty { Text(model.dashboard.message).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+struct UpcomingPage: View {
+    @ObservedObject var model: Model
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            UpcomingList(model: model)
+            HStack {
+                Button("Auf dem Hub zeigen") { model.showUpcoming(minutes: model.settings.wakeMinutes) }
+                Button("Personal Dashboard öffnen") { openDashboard() }
+            }
+            Divider()
+            Toggle("Personal Dashboard verbinden", isOn: $model.settings.dashboard)
+            Stepper("Vorschau: \(model.settings.dashboardDays) Tage", value: $model.settings.dashboardDays, in: 1...90)
+            HStack {
+                Button("Andere Datei wählen …") {
+                    let panel = NSOpenPanel()
+                    panel.allowedContentTypes = [.json]
+                    panel.message = "Unverschlüsselte Datendatei oder Sicherung aus Personal Dashboard"
+                    if panel.runModal() == .OK, let url = panel.url { model.settings.dashboardFile = url.path }
+                }
+                if !model.settings.dashboardFile.isEmpty { Button("Automatisch finden") { model.settings.dashboardFile = "" } }
+            }
+            Text(model.dashboard.file?.lastPathComponent ?? "Nicht verbunden").font(.caption).foregroundStyle(.secondary)
+            Text("Gelesen werden nur Termine, Projektfristen, Content-Plan und offene Rechnungen. Geschrieben wird nichts.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func openDashboard() {
+        if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "io.github.laith2727.personaldashboard") {
+            NSWorkspace.shared.openApplication(at: app, configuration: .init())
+        } else {
+            NSWorkspace.shared.open(URL(string: "https://personaldashboard.duckdns.org")!)
+        }
+    }
+}
+
 struct MenuView: View {
     @ObservedObject var model: Model
     @Environment(\.openWindow) private var openWindow
@@ -89,6 +147,11 @@ struct MenuView: View {
                 ForEach(Widget.allCases) { Text($0.rawValue).tag($0) }
             }
             Toggle("An den Hub senden", isOn: $model.settings.sending)
+            if !model.upcoming.isEmpty {
+                Divider()
+                Text("Anstehend").font(.headline)
+                UpcomingList(model: model, limit: 4)
+            }
             Text(model.status).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
             Divider()
@@ -271,6 +334,7 @@ struct MainView: View {
                 Group {
                     switch model.page ?? .overview {
                     case .overview: OverviewPage(model: model)
+                    case .upcoming: UpcomingPage(model: model)
                     case .todos: TodosPage(model: model)
                     case .widgets: WidgetsPage(model: model)
                     case .settings: SettingsPage(model: model)

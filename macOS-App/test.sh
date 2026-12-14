@@ -3,5 +3,5 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p .build
-swiftc -swift-version 5 -parse-as-library ../core/AnkerCore.swift Model.swift Todos.swift Hotkeys.swift Server.swift System.swift FPS.swift Tests.swift -o .build/tests
+swiftc -swift-version 5 -parse-as-library ../core/AnkerCore.swift Model.swift Todos.swift Dashboard.swift Hotkeys.swift Server.swift System.swift FPS.swift Tests.swift -o .build/tests
 .build/tests
