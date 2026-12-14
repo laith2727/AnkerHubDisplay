@@ -1,0 +1,11 @@
+.DS_Store
+.build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+__pycache__/
+node_modules/
+# captures may contain device serial numbers
+*dump*.txt
+core/.build/
+macOS-App/.build/

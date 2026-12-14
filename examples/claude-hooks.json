@@ -1,0 +1,37 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/bin/anker-display\" send \"Claude Code\" \"Arbeitet: $(basename \"$CLAUDE_PROJECT_DIR\" | cut -c1-24)\" --color D97757 >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/bin/anker-display\" send \"Claude Code\" \"Wartet auf dich: $(basename \"$CLAUDE_PROJECT_DIR\" | cut -c1-24)\" --color E5C07B >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$HOME/.local/bin/anker-display\" send \"Claude Code\" \"Fertig: $(basename \"$CLAUDE_PROJECT_DIR\" | cut -c1-24)\" --color 7FB069 >/dev/null 2>&1 || true",
+            "async": true
+          }
+        ]
+      }
+    ]
+  }
+}
