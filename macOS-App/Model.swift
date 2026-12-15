@@ -20,7 +20,7 @@ struct Card: Equatable {
 }
 
 enum Widget: String, CaseIterable, Identifiable, Codable {
-    case claude = "Claude Code", todos = "To-dos", upcoming = "Anstehend", clock = "Uhrzeit", system = "System",
+    case claude = "Claude Code", todos = "To-dos", upcoming = "Anstehend", weather = "Wetter", clock = "Uhrzeit", system = "System",
          pomodoro = "Pomodoro", fps = "FPS", custom = "Eigener Text"
     var id: String { rawValue }
     var symbol: String {
@@ -28,6 +28,7 @@ enum Widget: String, CaseIterable, Identifiable, Codable {
         case .claude: return "sparkles"
         case .todos: return "checklist"
         case .upcoming: return "calendar.badge.clock"
+        case .weather: return "cloud.sun"
         case .clock: return "clock"
         case .system: return "cpu"
         case .pomodoro: return "timer"
@@ -40,6 +41,7 @@ enum Widget: String, CaseIterable, Identifiable, Codable {
         case .claude: return "D97757"
         case .todos: return "7FB069"
         case .upcoming: return "82AAFF"
+        case .weather: return "FFB86C"
         case .clock: return "E5C07B"
         case .system: return "5DA9E9"
         case .pomodoro: return "E06C75"
@@ -74,6 +76,8 @@ struct Settings: Codable, Equatable {
     var dashboard = true
     var dashboardFile = "" // empty: find the Personal Dashboard app's data
     var dashboardDays = 14
+    var awaySnapshot = true // overview on the hub when the Mac locks or sleeps
+    var weatherCity = ""
 
     init() {}
 
@@ -92,6 +96,7 @@ struct Settings: Codable, Equatable {
         get(.wakeMinutes, &wakeMinutes); get(.hotkeys, &hotkeys); get(.focusMinutes, &focusMinutes)
         get(.breakMinutes, &breakMinutes); get(.dailyLimit, &dailyLimit)
         get(.dashboard, &dashboard); get(.dashboardFile, &dashboardFile); get(.dashboardDays, &dashboardDays)
+        get(.awaySnapshot, &awaySnapshot); get(.weatherCity, &weatherCity)
     }
 
     static func load(_ defaults: UserDefaults) -> Settings {
@@ -166,15 +171,22 @@ final class Model: ObservableObject {
     private var activity: NSObjectProtocol?
     private var subscriptions: Set<AnyCancellable> = []
     private var hotkeys: Hotkeys?
+    private let live: Bool
+    let weather = WeatherStore()
+    private var weatherWork: DispatchWorkItem?
+    private var away: Date? // the Mac is locked or going to sleep: the hub shows the overview as of this time
+    private var sleepGuard: SleepGuard?
 
     /// `live: false` (tests, previews) starts no server, timer or permission dialogs and never sends.
     init(live: Bool = true) {
         var loaded = Settings.load(defaults)
         if !live { loaded.sending = false }
         settings = loaded
+        self.live = live
         todos.objectWillChange.receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.objectWillChange.send(); DispatchQueue.main.async { self?.refresh() } }
             .store(in: &subscriptions)
+        weather.onChange = { [weak self] in self?.objectWillChange.send() }
         reloadDashboard()
         guard live else { refresh(); return }
         // keep the timer exact while the app is in the background
@@ -189,6 +201,15 @@ final class Model: ObservableObject {
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.woke() }
         }
+        let locks = DistributedNotificationCenter.default()
+        locks.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.goAway(sleeping: false) }
+        locks.addObserver(forName: .init("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.back() }
+        sleepGuard = SleepGuard { [weak self] in
+            guard let self else { return }
+            self.goAway(sleeping: true)
+            if !self.busy { self.sleepGuard?.release() } // nothing to upload, let the Mac sleep
+        }
+        weather.reload(city: settings.weatherCity, force: true)
         hotkeys = Hotkeys { [weak self] in self?.hotkey($0) }
         hotkeys?.enabled = settings.hotkeys
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
@@ -218,16 +239,47 @@ final class Model: ObservableObject {
             || settings.hiddenCalendars != old.hiddenCalendars || settings.dashboardDays != old.dashboardDays { todos.start(settings) }
         if (settings.dashboard, settings.dashboardFile, settings.dashboardDays)
             != (old.dashboard, old.dashboardFile, old.dashboardDays) { reloadDashboard() }
+        if live && settings.weatherCity != old.weatherCity {
+            weatherWork?.cancel() // not on every keystroke
+            let work = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.weather.reload(city: self.settings.weatherCity, force: true)
+            }
+            weatherWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+        }
         // typing and dragging a color must not upload every step, so only these go out at once
         refresh(now: settings.widget != old.widget || settings.sending != old.sending)
     }
 
+    /// Locked or about to sleep: park an overview (appointments, to-dos, weather) on the hub. It stays
+    /// there when the cable is pulled; live widgets would stand still at an old value.
+    private func goAway(sleeping: Bool) {
+        guard settings.awaySnapshot else { return }
+        if sleeping { push = nil } // a pushed message must not keep the overview off the hub
+        todos.reload()
+        reloadDashboard()
+        away = Date()
+        refresh(now: true)
+    }
+
+    /// Unlocked: the normal widget comes back.
+    private func back() {
+        guard away != nil else { return }
+        away = nil
+        todos.reload()
+        reloadDashboard()
+        refresh(now: true)
+    }
+
     private func woke() {
+        away = nil
         todos.reload()
         reloadDashboard()
         // USB devices need a moment after wake
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
             guard let self else { return }
+            self.weather.reload(city: self.settings.weatherCity, force: true)
             if self.settings.todosOnWake { self.showTodos(minutes: self.settings.wakeMinutes) }
             self.resend()
         }
@@ -251,6 +303,7 @@ final class Model: ObservableObject {
         }
         if ticks % 300 == 0 { todos.reload() }
         if ticks % 10 == 0 { reloadDashboard() }
+        if ticks % 60 == 0 { weather.reload(city: settings.weatherCity) }
         if settings.rotate && Date().timeIntervalSince(rotatedAt) >= max(settings.rotateSeconds, 15)
             && !showingMessage {
             rotatedAt = Date()
@@ -355,14 +408,24 @@ final class Model: ObservableObject {
              background: settings.background, textColor: settings.textColor)
     }
 
-    private var showingMessage: Bool { todosUntil > Date() || upcomingUntil > Date() || push.map { $0.until > Date() } == true }
+    private var showingMessage: Bool { away != nil || todosUntil > Date() || upcomingUntil > Date() || push.map { $0.until > Date() } == true }
 
     private func current() -> Card {
-        if settings.widget != .fps { fps.stop() }
+        if settings.widget != .fps || away != nil { fps.stop() }
         if let push, push.until > Date() { return push.card }
+        if let away { return awayCard(since: away) }
         if todosUntil > Date() { return card(for: .todos) }
         if upcomingUntil > Date() { return card(for: .upcoming) }
         return card(for: settings.widget)
+    }
+
+    /// Appointments, to-dos and weather in five lines, with the time of the snapshot.
+    func awayCard(since: Date) -> Card {
+        var rows: [String] = []
+        if let w = weather.report, since.timeIntervalSince(w.at) < 3 * 3600 { rows.append(w.line) }
+        rows += upcoming.prefix(3).map { "\($0.when())  \($0.title)" }
+        rows += todos.list.filter { !$0.done && $0.source != .event }.prefix(max(5 - rows.count, 0)).map { "☐ \($0.title)" }
+        return styled(.upcoming, "Stand \(since.formatted(date: .omitted, time: .shortened))", rows.isEmpty ? "Nichts geplant" : "", rows: rows)
     }
 
     func card(for widget: Widget) -> Card {
@@ -382,6 +445,12 @@ final class Model: ObservableObject {
             var rows = items.prefix(items.count > 5 ? 4 : 5).map { "\($0.when())  \($0.title)" }
             if items.count > 5 { rows.append("+ \(items.count - 4) weitere") }
             return styled(.upcoming, "Anstehend", items.isEmpty ? "Nichts geplant" : "", rows: rows)
+        case .weather:
+            guard let w = weather.report else {
+                let hint = settings.weatherCity.isEmpty ? "Ort in den Einstellungen eintragen" : weather.message.isEmpty ? "Lade …" : weather.message
+                return styled(.weather, "Wetter", hint, size: 28)
+            }
+            return styled(.weather, w.place, "\(w.symbol) \(Int(w.temp.rounded()))°\n\(w.text)  \(w.range)", size: 44)
         case .clock:
             let now = Date()
             return styled(.clock, now.formatted(.dateTime.weekday(.wide).day().month(.wide)),
@@ -432,7 +501,7 @@ final class Model: ObservableObject {
             preview = NSImage(data: jpeg)
         }
         if card == sent { urgent = false }
-        guard settings.sending, !busy, card != sent, card.text != "Messe …" else { return } // placeholders are not worth a write
+        guard settings.sending, !busy, card != sent, !["Messe …", "Lade …"].contains(card.text) else { return } // placeholders are not worth a write
         let since = Date().timeIntervalSince(lastAttempt)
         // errors back off from 5 s up to 5 min
         if failures > 0 && since < min(5 * pow(2, Double(min(failures, 6))), 300) { return }
@@ -461,6 +530,10 @@ final class Model: ObservableObject {
                     self.failures = 0
                     self.sent = card
                     self.status = "Gesendet \(Date().formatted(date: .omitted, time: .standard))"
+                }
+                if self.sleepGuard?.waiting == true {
+                    if failure == nil && self.away != nil { self.refresh(now: true) } // the overview may have changed meanwhile
+                    if !self.busy { self.sleepGuard?.release() }
                 }
             }
         }

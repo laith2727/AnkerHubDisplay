@@ -4,6 +4,7 @@
 cd "$(dirname "$0")"
 app="$HOME/Applications/AnkerHubDisplay.app"
 pkill -x AnkerHubDisplay
+security delete-keychain "$HOME/Library/Keychains/AnkerHubDisplay-signing.keychain-db" 2>/dev/null
 [ -x "$app/Contents/MacOS/AnkerHubDisplay" ] && "$app/Contents/MacOS/AnkerHubDisplay" --unregister
 "$HOME/.local/bin/anker-display" reset || echo "hub not reachable: our image stays on it"
 python3 scripts/remove-hooks.py

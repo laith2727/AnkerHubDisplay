@@ -274,6 +274,11 @@ struct WidgetsPage: View {
             TextField("Titel", text: $model.settings.customTitle)
             TextField("Text oder Emoji", text: $model.settings.customText)
 
+            Text("Wetter").font(.headline)
+            TextField("Ort, z. B. Hannover", text: $model.settings.weatherCity)
+            Text(model.weather.report.map { "\($0.place): \($0.line)" } ?? (model.weather.message.isEmpty ? "Nur der Ortsname geht an open-meteo.com, ohne Konto." : model.weather.message))
+                .font(.caption).foregroundStyle(.secondary)
+
             Text("Pomodoro").font(.headline)
             Stepper("Fokus: \(Int(model.settings.focusMinutes)) min", value: $model.settings.focusMinutes, in: 1...120)
             Stepper("Pause: \(Int(model.settings.breakMinutes)) min", value: $model.settings.breakMinutes, in: 1...60)
@@ -292,6 +297,9 @@ struct SettingsPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Toggle("Beim Anmelden starten", isOn: $model.startsAtLogin)
+            Toggle("Beim Sperren und Zuklappen eine Übersicht auf dem Hub ablegen", isOn: $model.settings.awaySnapshot)
+            Text("Ohne Mac kann der Hub nichts aktualisieren. So zeigt er danach deine nächsten Termine, To-dos und das Wetter mit der Uhrzeit des Stands.")
+                .font(.caption).foregroundStyle(.secondary)
             Picker("Widgets aktualisieren", selection: $model.settings.interval) {
                 Text("alle 15 s").tag(15.0)
                 Text("jede Minute").tag(60.0)

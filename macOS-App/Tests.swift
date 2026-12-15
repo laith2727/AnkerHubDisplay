@@ -37,6 +37,15 @@ import Foundation
         precondition(upcoming[0].when(now: now) == "Überfällig" && upcoming[2].when(now: now).hasSuffix("20.12."))
         precondition((try? parseDashboard(Data(#"{"v":1,"ct":"x"}"#.utf8), days: 14)) == nil) // encrypted sync file
         precondition(mergeUpcoming([upcoming[1]], upcoming).map(\.title) == ["offen", "Dreh", "Abgabe"]) // no duplicate
+        let forecast = #"{"current":{"temperature_2m":7.4,"weather_code":2},"daily":{"temperature_2m_max":[9.2],"temperature_2m_min":[2.6],"precipitation_probability_max":[40]}}"#
+        let weather = try parseWeather(Data(forecast.utf8), place: "Hannover")
+        precondition(weather.line == "\(describeWeather(2).symbol) 7° · 3–9° · 💧40 %", weather.line)
+        let place = try parsePlace(Data(#"{"results":[{"name":"Hannover","latitude":52.37,"longitude":9.73}]}"#.utf8))
+        precondition(place.name == "Hannover")
+        precondition((try? parsePlace(Data("{}".utf8))) == nil && (try? parseWeather(Data("{}".utf8), place: "x")) == nil)
+        let away = Model(live: false).awayCard(since: Date())
+        let awayJpeg = try away.jpeg()
+        precondition(away.title.hasPrefix("Stand ") && away.rows.count <= 5 && awayJpeg.count > 1000)
         print("app tests ok")
     }
 }

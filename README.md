@@ -51,6 +51,13 @@ A menu bar item plus a full window (**App öffnen**). The user interface is Germ
   Appointments also come from the macOS calendar, which covers Google Calendar once the
   Google account is added under System Settings → Internet Accounts.
   Otherwise choose an unencrypted data file or backup. Read only.
+- **Overview for when you leave:** the hub cannot update itself, it only shows what the Mac sends.
+  When the Mac locks or goes to sleep (lid closed) the app first parks a card with appointments,
+  to-dos and the weather, stamped "Stand 15:42", on the hub, so it is still useful after you unplug.
+  Live widgets (clock, FPS, system) would stand still at an old value. Unlocking or plugging in
+  again brings the normal widget back at once. Switch it off in Settings.
+- **Weather:** enter a place in the Widgets page. Data comes from open-meteo.com without an
+  account; only the place name is sent, and nothing at all while the field is empty.
 - **Keyboard shortcuts:** ⌃⌥⌘K show what is coming up, ⌃⌥⌘N next widget, ⌃⌥⌘T show to-dos, ⌃⌥⌘D tick off the
   top to-do, ⌃⌥⌘P start or stop the pomodoro. The hub's own button is not visible
   to the Mac (see [docs/PROTOCOL.md](docs/PROTOCOL.md)).
@@ -67,6 +74,11 @@ curl -H 'Content-Type: application/json' http://127.0.0.1:47821/push \
   -d '{"title":"Export","text":"FFmpeg","progress":0.4,"seconds":30}'
 curl -H 'Content-Type: application/json' http://127.0.0.1:47821/todo -d '{"title":"Milch kaufen"}'
 ```
+
+Permissions (calendar, reminders, screen recording) survive rebuilds: `build.sh` signs with a
+private identity that `macOS-App/signing.sh` creates once in its own keychain
+(`~/Library/Keychains/AnkerHubDisplay-signing.keychain-db`, your login keychain is not touched).
+If that fails the app is signed ad-hoc and macOS asks for the permissions again after every build.
 
 ## Uninstall
 
